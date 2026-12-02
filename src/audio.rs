@@ -3,8 +3,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
@@ -87,7 +86,7 @@ fn default_device(kind: &str) -> Result<String, String> {
 
 fn spawn_capture(target: &str, from_sink: bool) -> Result<Child, String> {
     let mut command = Command::new("pw-record");
-    command.args(["--target", target, "--format", "s16", "--rate", "48000", "--channels", "2"]);
+    command.args(["--raw", "--target", target, "--format", "s16", "--rate", "48000", "--channels", "2", "--latency", "500ms"]);
     if from_sink {
         command.args(["-P", "stream.capture.sink=true"]);
     }
@@ -100,25 +99,22 @@ fn spawn_capture(target: &str, from_sink: bool) -> Result<Child, String> {
         .map_err(|error| format!("cannot start pw-record: {error}"))
 }
 
-fn pump(mut child: Child, ring: Arc<Mutex<Ring>>, running: Arc<AtomicBool>) {
-    let Some(mut stdout) = child.stdout.take() else {
-        running.store(false, Ordering::SeqCst);
-        return;
-    };
-    let mut buffer = vec![0u8; READ_CHUNK];
-    loop {
-        match stdout.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
-            Ok(count) => {
-                if let Ok(mut guard) = ring.lock() {
-                    guard.push(&buffer[..count]);
-                }
+fn pump(mut child: Child, ring: &Mutex<Ring>) -> ! {
+    if let Some(mut stdout) = child.stdout.take() {
+        let mut buffer = vec![0u8; READ_CHUNK];
+        while let Ok(count) = stdout.read(&mut buffer) {
+            if count == 0 {
+                break;
+            }
+            if let Ok(mut guard) = ring.lock() {
+                guard.push(&buffer[..count]);
             }
         }
     }
     let _ = child.kill();
     let _ = child.wait();
-    running.store(false, Ordering::SeqCst);
+    eprintln!("clip-save audio: capture stopped");
+    std::process::exit(1);
 }
 
 pub fn run_daemon() -> Result<(), String> {
@@ -127,41 +123,21 @@ pub fn run_daemon() -> Result<(), String> {
     let socket = socket_path()?;
     let _ = fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).map_err(|error| format!("cannot bind {}: {error}", socket.display()))?;
-    listener.set_nonblocking(true).map_err(|error| format!("cannot configure socket: {error}"))?;
 
-    let output_ring = Arc::new(Mutex::new(Ring::new()));
-    let input_ring = Arc::new(Mutex::new(Ring::new()));
-    let running = Arc::new(AtomicBool::new(true));
-
+    let output_ring: &'static Mutex<Ring> = Box::leak(Box::new(Mutex::new(Ring::new())));
+    let input_ring: &'static Mutex<Ring> = Box::leak(Box::new(Mutex::new(Ring::new())));
     let output_capture = spawn_capture(&default_device("sink")?, true)?;
     let input_capture = spawn_capture(&default_device("source")?, false)?;
-    let pumps = [
-        thread::spawn({
-            let (ring, running) = (Arc::clone(&output_ring), Arc::clone(&running));
-            move || pump(output_capture, ring, running)
-        }),
-        thread::spawn({
-            let (ring, running) = (Arc::clone(&input_ring), Arc::clone(&running));
-            move || pump(input_capture, ring, running)
-        }),
-    ];
+    thread::spawn(move || pump(output_capture, output_ring));
+    thread::spawn(move || pump(input_capture, input_ring));
 
-    while running.load(Ordering::SeqCst) {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                if let Err(error) = serve(stream, &directory, &output_ring, &input_ring) {
-                    eprintln!("clip-save audio: {error}");
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(20)),
-            Err(error) => return Err(format!("socket accept failed: {error}")),
+    for stream in listener.incoming() {
+        let stream = stream.map_err(|error| format!("socket accept failed: {error}"))?;
+        if let Err(error) = serve(stream, &directory, output_ring, input_ring) {
+            eprintln!("clip-save audio: {error}");
         }
     }
-    let _ = fs::remove_file(&socket);
-    for handle in pumps {
-        let _ = handle.join();
-    }
-    Err("audio capture stopped".into())
+    Err("socket closed".into())
 }
 
 fn serve(mut stream: UnixStream, directory: &Path, output_ring: &Mutex<Ring>, input_ring: &Mutex<Ring>) -> Result<(), String> {
