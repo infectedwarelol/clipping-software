@@ -31,11 +31,11 @@ fn main() -> ExitCode {
     }
     match run() {
         Ok((clip, None)) => {
-            notify("Clip saved", &clip.display().to_string(), "video-x-generic");
+            notify_clip("Clip saved", &clip.display().to_string(), "video-x-generic", &clip);
             ExitCode::SUCCESS
         }
         Ok((clip, Some(warning))) => {
-            notify("Clip saved without audio", &format!("{}\n{warning}", clip.display()), "dialog-warning");
+            notify_clip("Clip saved without audio", &format!("{}\n{warning}", clip.display()), "dialog-warning", &clip);
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -261,6 +261,30 @@ fn sanitize(raw: &str) -> String {
     }
     name.truncate(32);
     name
+}
+
+fn notify_clip(summary: &str, body: &str, icon: &str, clip: &Path) {
+    let Ok(handle) = Notification::new()
+        .appname(APP_NAME)
+        .summary(summary)
+        .body(body)
+        .icon(icon)
+        .action("default", "Show in folder")
+        .show()
+    else {
+        return;
+    };
+    handle.wait_for_action(|action| {
+        if action == "default" {
+            let _ = Command::new("dolphin")
+                .arg("--select")
+                .arg(clip)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    });
 }
 
 fn notify(summary: &str, body: &str, icon: &str) {
