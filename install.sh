@@ -11,10 +11,12 @@ custom_schema="org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$k
 cargo build --release --manifest-path "$repo_dir/Cargo.toml"
 install -Dm755 "$repo_dir/target/release/clip-save" "$binary_target"
 install -Dm644 "$repo_dir/systemd/clipper.service" "$service_dir/clipper.service"
+install -Dm644 "$repo_dir/systemd/clipper-audio.service" "$service_dir/clipper-audio.service"
 mkdir -p "$HOME/Videos/sigma/.replay"
 
 systemctl --user daemon-reload
-systemctl --user enable --now clipper.service
+systemctl --user enable --now clipper.service clipper-audio.service
+systemctl --user restart clipper.service clipper-audio.service
 
 existing="$(gsettings get "$media_keys_schema" custom-keybindings)"
 if [[ "$existing" != *"$keybinding_path"* ]]; then

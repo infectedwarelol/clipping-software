@@ -1,0 +1,15 @@
+[Unit]
+Description=Instant replay audio buffer
+After=graphical-session.target pipewire.service pipewire-pulse.service
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/clip-save --audio-daemon
+Nice=10
+IOSchedulingClass=idle
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
