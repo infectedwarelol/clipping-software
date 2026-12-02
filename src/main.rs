@@ -1,3 +1,208 @@
-fn main() {
-    println!("Hello, world!");
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant, SystemTime};
+
+use chrono::Local;
+use notify_rust::Notification;
+use serde_json::Value;
+
+const APP_NAME: &str = "Clipper";
+const RECORDER_BINARY: &str = "gpu-screen-recorder";
+const FALLBACK_APP: &str = "desktop";
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+const SAVE_TIMEOUT: Duration = Duration::from_secs(15);
+const STABLE_POLLS_REQUIRED: u32 = 3;
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(clip) => {
+            notify("Clip saved", &clip.display().to_string(), "video-x-generic");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            notify("Clip failed", &error, "dialog-error");
+            eprintln!("clip-save: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<PathBuf, String> {
+    let output_root = output_root()?;
+    let replay_dir = output_root.join(".replay");
+    fs::create_dir_all(&replay_dir).map_err(|error| format!("cannot create {}: {error}", replay_dir.display()))?;
+
+    let requested_at = SystemTime::now();
+    let app = focused_app();
+    let recorder_pid = find_recorder_pid().ok_or("replay recorder is not running")?;
+    if unsafe { libc::kill(recorder_pid, libc::SIGUSR1) } != 0 {
+        return Err(format!("cannot signal recorder: {}", std::io::Error::last_os_error()));
+    }
+
+    let raw_clip = wait_for_saved_clip(&replay_dir, requested_at)?;
+    let name = format!("{app}_{}", Local::now().format("%Y-%m-%d_%H-%M-%S"));
+    let clip_dir = unique_dir(&output_root, &name);
+    fs::create_dir_all(&clip_dir).map_err(|error| format!("cannot create {}: {error}", clip_dir.display()))?;
+    let clip_name = clip_dir.file_name().map(|value| value.to_string_lossy().into_owned()).unwrap_or(name);
+    let clip = clip_dir.join(format!("{clip_name}.mp4"));
+
+    if remux_faststart(&raw_clip, &clip) {
+        fs::remove_file(&raw_clip).map_err(|error| format!("cannot remove {}: {error}", raw_clip.display()))?;
+    } else {
+        let _ = fs::remove_file(&clip);
+        fs::rename(&raw_clip, &clip).map_err(|error| format!("cannot move clip: {error}"))?;
+    }
+    Ok(clip)
+}
+
+fn output_root() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME").filter(|value| !value.is_empty()).ok_or("HOME is not set")?;
+    Ok(PathBuf::from(home).join("Videos").join("sigma"))
+}
+
+fn unique_dir(root: &Path, name: &str) -> PathBuf {
+    let base = root.join(name);
+    if !base.exists() {
+        return base;
+    }
+    (2..)
+        .map(|index| root.join(format!("{name}_{index}")))
+        .find(|candidate| !candidate.exists())
+        .unwrap_or(base)
+}
+
+fn find_recorder_pid() -> Option<libc::pid_t> {
+    let own_uid = unsafe { libc::getuid() };
+    fs::read_dir("/proc").ok()?.flatten().find_map(|entry| {
+        let pid: libc::pid_t = entry.file_name().to_str()?.parse().ok()?;
+        let metadata = fs::metadata(entry.path()).ok()?;
+        if std::os::unix::fs::MetadataExt::uid(&metadata) != own_uid {
+            return None;
+        }
+        let cmdline = fs::read(entry.path().join("cmdline")).ok()?;
+        let program = cmdline.split(|&byte| byte == 0).next()?;
+        let program_name = Path::new(std::str::from_utf8(program).ok()?).file_name()?;
+        (program_name == RECORDER_BINARY).then_some(pid)
+    })
+}
+
+fn wait_for_saved_clip(replay_dir: &Path, requested_at: SystemTime) -> Result<PathBuf, String> {
+    let deadline = Instant::now() + SAVE_TIMEOUT;
+    let mut candidate: Option<(PathBuf, u64)> = None;
+    let mut stable_polls = 0;
+
+    while Instant::now() < deadline {
+        sleep(POLL_INTERVAL);
+        let Some((path, size)) = newest_clip_since(replay_dir, requested_at) else {
+            continue;
+        };
+        match &candidate {
+            Some((previous_path, previous_size)) if *previous_path == path && *previous_size == size && size > 0 => {
+                stable_polls += 1;
+                if stable_polls >= STABLE_POLLS_REQUIRED {
+                    return Ok(path);
+                }
+            }
+            _ => stable_polls = 0,
+        }
+        candidate = Some((path, size));
+    }
+    Err("recorder did not write a clip in time".into())
+}
+
+fn newest_clip_since(replay_dir: &Path, requested_at: SystemTime) -> Option<(PathBuf, u64)> {
+    fs::read_dir(replay_dir)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension()? != "mp4" {
+                return None;
+            }
+            let metadata = entry.metadata().ok()?;
+            let modified = metadata.modified().ok()?;
+            (modified >= requested_at).then_some((modified, path, metadata.len()))
+        })
+        .max_by_key(|(modified, _, _)| *modified)
+        .map(|(_, path, size)| (path, size))
+}
+
+fn remux_faststart(source: &Path, target: &Path) -> bool {
+    Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-y", "-i"])
+        .arg(source)
+        .args(["-map", "0", "-c", "copy", "-movflags", "+faststart"])
+        .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn focused_app() -> String {
+    focused_window()
+        .and_then(|window| {
+            let from_process = window
+                .get("pid")
+                .and_then(Value::as_i64)
+                .filter(|pid| *pid > 0)
+                .and_then(|pid| fs::read_to_string(format!("/proc/{pid}/comm")).ok())
+                .map(|comm| sanitize(&comm));
+            let from_class = || {
+                ["wm_class_instance", "wm_class"]
+                    .iter()
+                    .filter_map(|key| window.get(*key).and_then(Value::as_str))
+                    .map(sanitize)
+                    .find(|name| !name.is_empty())
+            };
+            from_process.filter(|name| !name.is_empty()).or_else(from_class)
+        })
+        .unwrap_or_else(|| FALLBACK_APP.to_string())
+}
+
+fn focused_window() -> Option<Value> {
+    let output = Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "org.gnome.Shell",
+            "--object-path",
+            "/org/gnome/Shell/Extensions/Windows",
+            "--method",
+            "org.gnome.Shell.Extensions.Windows.List",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let json = &text[text.find('[')?..=text.rfind(']')?];
+    let windows: Vec<Value> = serde_json::from_str(json).ok()?;
+    windows.into_iter().find(|window| window.get("focus").and_then(Value::as_bool) == Some(true))
+}
+
+fn sanitize(raw: &str) -> String {
+    let mut name = String::with_capacity(raw.len());
+    for character in raw.trim().chars().flat_map(char::to_lowercase) {
+        if character.is_ascii_alphanumeric() {
+            name.push(character);
+        } else if !name.ends_with('-') && !name.is_empty() {
+            name.push('-');
+        }
+    }
+    while name.ends_with('-') {
+        name.pop();
+    }
+    name.truncate(32);
+    name
+}
+
+fn notify(summary: &str, body: &str, icon: &str) {
+    let _ = Notification::new().appname(APP_NAME).summary(summary).body(body).icon(icon).show();
 }
