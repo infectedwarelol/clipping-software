@@ -4,6 +4,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime};
 
+mod audio;
+
 use chrono::Local;
 use notify_rust::Notification;
 use serde_json::Value;
@@ -15,10 +17,25 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const SAVE_TIMEOUT: Duration = Duration::from_secs(15);
 const STABLE_POLLS_REQUIRED: u32 = 3;
 
+const AUDIO_OFFSET_SECONDS: f64 = 0.0;
+
 fn main() -> ExitCode {
+    if std::env::args().nth(1).as_deref() == Some("--audio-daemon") {
+        return match audio::run_daemon() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("clip-save audio: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match run() {
-        Ok(clip) => {
+        Ok((clip, None)) => {
             notify("Clip saved", &clip.display().to_string(), "video-x-generic");
+            ExitCode::SUCCESS
+        }
+        Ok((clip, Some(warning))) => {
+            notify("Clip saved without audio", &format!("{}\n{warning}", clip.display()), "dialog-warning");
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -29,7 +46,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<PathBuf, String> {
+fn run() -> Result<(PathBuf, Option<String>), String> {
     let output_root = output_root()?;
     let replay_dir = output_root.join(".replay");
     fs::create_dir_all(&replay_dir).map_err(|error| format!("cannot create {}: {error}", replay_dir.display()))?;
@@ -40,6 +57,7 @@ fn run() -> Result<PathBuf, String> {
     if unsafe { libc::kill(recorder_pid, libc::SIGUSR1) } != 0 {
         return Err(format!("cannot signal recorder: {}", std::io::Error::last_os_error()));
     }
+    let snapshot = audio::request_snapshot();
 
     let raw_clip = wait_for_saved_clip(&replay_dir, requested_at)?;
     let name = format!("{app}_{}", Local::now().format("%Y-%m-%d_%H-%M-%S"));
@@ -48,13 +66,55 @@ fn run() -> Result<PathBuf, String> {
     let clip_name = clip_dir.file_name().map(|value| value.to_string_lossy().into_owned()).unwrap_or(name);
     let clip = clip_dir.join(format!("{clip_name}.mp4"));
 
-    if remux_faststart(&raw_clip, &clip) {
-        fs::remove_file(&raw_clip).map_err(|error| format!("cannot remove {}: {error}", raw_clip.display()))?;
-    } else {
+    let warning = match snapshot {
+        Ok(snapshot) => mux_with_audio(&raw_clip, &snapshot, &clip).err(),
+        Err(error) => Some(error),
+    };
+    if warning.is_some() && !remux_faststart(&raw_clip, &clip) {
         let _ = fs::remove_file(&clip);
         fs::rename(&raw_clip, &clip).map_err(|error| format!("cannot move clip: {error}"))?;
+        return Ok((clip, warning));
     }
-    Ok(clip)
+    fs::remove_file(&raw_clip).map_err(|error| format!("cannot remove {}: {error}", raw_clip.display()))?;
+    Ok((clip, warning))
+}
+
+fn video_duration(path: &Path) -> Option<f64> {
+    let output = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8(output.stdout).ok()?.trim().parse().ok().filter(|seconds: &f64| *seconds > 0.0)
+}
+
+fn mux_with_audio(video: &Path, snapshot: &audio::Snapshot, target: &Path) -> Result<(), String> {
+    let video_seconds = video_duration(video).ok_or("cannot read clip duration")?;
+    let trim_start = (snapshot.seconds - video_seconds + AUDIO_OFFSET_SECONDS).max(0.0);
+    let filter = format!(
+        "[1:a]atrim=start={trim_start:.6},asetpts=PTS-STARTPTS[output];\
+         [2:a]atrim=start={trim_start:.6},asetpts=PTS-STARTPTS[input];\
+         [output][input]amix=inputs=2:duration=first:normalize=0,aresample=async=0[audio]"
+    );
+    let succeeded = Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-y", "-i"])
+        .arg(video)
+        .arg("-i")
+        .arg(&snapshot.output)
+        .arg("-i")
+        .arg(&snapshot.input)
+        .args(["-filter_complex", &filter, "-map", "0:v", "-map", "[audio]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k"])
+        .args(["-ar", &audio::SAMPLE_RATE.to_string(), "-shortest", "-movflags", "+faststart"])
+        .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    let _ = fs::remove_file(&snapshot.output);
+    let _ = fs::remove_file(&snapshot.input);
+    if succeeded { Ok(()) } else { Err("audio mux failed".into()) }
 }
 
 fn output_root() -> Result<PathBuf, String> {
