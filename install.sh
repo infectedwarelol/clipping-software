@@ -19,6 +19,7 @@ cargo build --release --manifest-path "$repo_dir/Cargo.toml"
 install -Dm755 "$repo_dir/target/release/clip-save" "$binary_target"
 install -Dm644 "$repo_dir/systemd/clipper.service" "$service_dir/clipper.service"
 install -Dm644 "$repo_dir/systemd/clipper-audio.service" "$service_dir/clipper-audio.service"
+sed -i "s|^ExecStart=clip-save --audio-daemon$|ExecStart=$binary_target --audio-daemon|" "$service_dir/clipper-audio.service"
 mkdir -p "$HOME/Videos/sigma/.replay"
 systemctl --user daemon-reload
 systemctl --user enable --now clipper.service clipper-audio.service
