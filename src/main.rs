@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 mod audio;
 
 use chrono::Local;
-use notify_rust::Notification;
+use notify_rust::{Notification, NotificationHandle, Timeout};
 use serde_json::Value;
 
 const APP_NAME: &str = "Clipper";
@@ -29,17 +29,18 @@ fn main() -> ExitCode {
             }
         };
     }
+    let progress = show_saving_notification();
     match run() {
         Ok((clip, None)) => {
-            notify_clip("Clip saved", &clip.display().to_string(), "video-x-generic", &clip);
+            notify_clip(progress, "✓ Clip saved", &clip.display().to_string(), "emblem-ok-symbolic", &clip);
             ExitCode::SUCCESS
         }
         Ok((clip, Some(warning))) => {
-            notify_clip("Clip saved without audio", &format!("{}\n{warning}", clip.display()), "dialog-warning", &clip);
+            notify_clip(progress, "Clip saved without audio", &format!("{}\n{warning}", clip.display()), "dialog-warning", &clip);
             ExitCode::SUCCESS
         }
         Err(error) => {
-            notify("Clip failed", &error, "dialog-error");
+            notify(progress, "Clip failed", &error, "dialog-error");
             eprintln!("clip-save: {error}");
             ExitCode::FAILURE
         }
@@ -273,15 +274,45 @@ fn sanitize(raw: &str) -> String {
     name
 }
 
-fn notify_clip(summary: &str, body: &str, icon: &str, clip: &Path) {
-    let Ok(handle) = Notification::new()
+fn show_saving_notification() -> Option<NotificationHandle> {
+    Notification::new()
         .appname(APP_NAME)
-        .summary(summary)
-        .body(body)
-        .icon(icon)
-        .action("default", "Show in folder")
+        .summary("Saving replay…")
+        .body("Capturing the recent replay buffer")
+        .icon("media-record")
+        .timeout(Timeout::Never)
         .show()
-    else {
+        .ok()
+}
+
+fn update_notification(
+    progress: Option<NotificationHandle>,
+    summary: &str,
+    body: &str,
+    icon: &str,
+    action: Option<(&str, &str)>,
+) -> Option<NotificationHandle> {
+    let mut handle = progress.and_then(|mut handle| {
+        handle.summary(summary).body(body).icon(icon).timeout(Timeout::Milliseconds(4_000));
+        if let Some((key, label)) = action {
+            handle.action(key, label);
+        }
+        handle.update().ok().map(|()| handle)
+    });
+
+    if handle.is_none() {
+        let mut notification = Notification::new();
+        notification.appname(APP_NAME).summary(summary).body(body).icon(icon).timeout(Timeout::Milliseconds(4_000));
+        if let Some((key, label)) = action {
+            notification.action(key, label);
+        }
+        handle = notification.show().ok();
+    }
+    handle
+}
+
+fn notify_clip(progress: Option<NotificationHandle>, summary: &str, body: &str, icon: &str, clip: &Path) {
+    let Some(handle) = update_notification(progress, summary, body, icon, Some(("default", "Show in folder"))) else {
         return;
     };
     handle.wait_for_action(|action| {
@@ -297,6 +328,6 @@ fn notify_clip(summary: &str, body: &str, icon: &str, clip: &Path) {
     });
 }
 
-fn notify(summary: &str, body: &str, icon: &str) {
-    let _ = Notification::new().appname(APP_NAME).summary(summary).body(body).icon(icon).show();
+fn notify(progress: Option<NotificationHandle>, summary: &str, body: &str, icon: &str) {
+    let _ = update_notification(progress, summary, body, icon, None);
 }
