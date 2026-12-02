@@ -8,19 +8,28 @@ keybinding_path="/org/gnome/settings-daemon/plugins/media-keys/custom-keybinding
 media_keys_schema="org.gnome.settings-daemon.plugins.media-keys"
 custom_schema="org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$keybinding_path"
 
+for command in cargo install systemctl; do
+    command -v "$command" >/dev/null 2>&1 || {
+        printf 'Missing required command: %s\n' "$command" >&2
+        exit 1
+    }
+done
+
 cargo build --release --manifest-path "$repo_dir/Cargo.toml"
 install -Dm755 "$repo_dir/target/release/clip-save" "$binary_target"
 install -Dm644 "$repo_dir/systemd/clipper.service" "$service_dir/clipper.service"
 install -Dm644 "$repo_dir/systemd/clipper-audio.service" "$service_dir/clipper-audio.service"
 mkdir -p "$HOME/Videos/sigma/.replay"
-gio set "$HOME/Videos/sigma" metadata::nautilus-icon-view-sort-by date_modified
-gio set "$HOME/Videos/sigma" metadata::nautilus-icon-view-sort-reversed true
-gio set "$HOME/Videos/sigma" metadata::nautilus-list-view-sort-column date_modified
-gio set "$HOME/Videos/sigma" metadata::nautilus-list-view-sort-reversed true
-
 systemctl --user daemon-reload
 systemctl --user enable --now clipper.service clipper-audio.service
 systemctl --user restart clipper.service clipper-audio.service
+
+if command -v gio >/dev/null 2>&1 && command -v gsettings >/dev/null 2>&1 \
+    && gsettings list-schemas | grep -qx "$media_keys_schema"; then
+    gio set "$HOME/Videos/sigma" metadata::nautilus-icon-view-sort-by date_modified
+    gio set "$HOME/Videos/sigma" metadata::nautilus-icon-view-sort-reversed true
+    gio set "$HOME/Videos/sigma" metadata::nautilus-list-view-sort-column date_modified
+    gio set "$HOME/Videos/sigma" metadata::nautilus-list-view-sort-reversed true
 
 existing="$(gsettings get "$media_keys_schema" custom-keybindings)"
 if [[ "$existing" != *"$keybinding_path"* ]]; then
@@ -34,3 +43,18 @@ fi
 gsettings set "$custom_schema" name "Save replay clip"
 gsettings set "$custom_schema" command "$binary_target"
 gsettings set "$custom_schema" binding "<Alt>0"
+else
+    application_dir="$HOME/.local/share/applications"
+    install -d "$application_dir"
+    cat > "$application_dir/clip-save.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Save replay clip
+Comment=Save the current instant replay buffer
+Exec=$binary_target
+Icon=media-record
+Terminal=false
+Categories=AudioVideo;Video;
+EOF
+    printf 'Installed the Save replay clip launcher. Assign it a shortcut in your desktop environment settings.\n'
+fi
