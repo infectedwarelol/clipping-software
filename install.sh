@@ -43,6 +43,22 @@ fi
 gsettings set "$custom_schema" name "Save replay clip"
 gsettings set "$custom_schema" command "$binary_target"
 gsettings set "$custom_schema" binding "<Alt>0"
+elif [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" || -f "$HOME/.config/hypr/hyprland.conf" ]]; then
+    hypr_config="$HOME/.config/hypr/hyprland.conf"
+    install -d "$(dirname "$hypr_config")"
+    touch "$hypr_config"
+    if ! grep -qF '# BEGIN clip-save managed keybind' "$hypr_config"; then
+        cat >> "$hypr_config" <<EOF
+
+# BEGIN clip-save managed keybind
+bind = ALT, 0, exec, $binary_target
+# END clip-save managed keybind
+EOF
+    fi
+    if command -v hyprctl >/dev/null 2>&1; then
+        hyprctl reload >/dev/null 2>&1 || true
+    fi
+    printf 'Added the Alt+0 Save replay clip keybind to %s.\n' "$hypr_config"
 else
     application_dir="$HOME/.local/share/applications"
     install -d "$application_dir"

@@ -208,7 +208,7 @@ fn focused_app() -> String {
                 .and_then(|pid| fs::read_to_string(format!("/proc/{pid}/comm")).ok())
                 .map(|comm| sanitize(&comm));
             let from_class = || {
-                ["wm_class_instance", "wm_class"]
+                ["wm_class_instance", "wm_class", "initialClass", "class"]
                     .iter()
                     .filter_map(|key| window.get(*key).and_then(Value::as_str))
                     .map(sanitize)
@@ -220,6 +220,19 @@ fn focused_app() -> String {
 }
 
 fn focused_window() -> Option<Value> {
+    if let Ok(output) = Command::new("hyprctl")
+        .args(["activewindow", "-j"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    {
+        if output.status.success() {
+            if let Ok(window) = serde_json::from_slice::<Value>(&output.stdout) {
+                return Some(window);
+            }
+        }
+    }
+
     let output = Command::new("gdbus")
         .args([
             "call",
@@ -273,9 +286,9 @@ fn notify_clip(summary: &str, body: &str, icon: &str, clip: &Path) {
     };
     handle.wait_for_action(|action| {
         if action == "default" {
-            let _ = Command::new("nautilus")
-                .arg("--select")
-                .arg(clip)
+            let directory = clip.parent().unwrap_or(clip);
+            let _ = Command::new("xdg-open")
+                .arg(directory)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())

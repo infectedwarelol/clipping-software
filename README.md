@@ -7,7 +7,7 @@ Linux instant replay clip saver. It uses GPU Screen Recorder for the video buffe
 Install the runtime tools and Rust build tools:
 
 ```sh
-sudo pacman -S --needed base-devel cargo ffmpeg pipewire pipewire-pulse libnotify
+sudo pacman -S --needed base-devel cargo ffmpeg pipewire pipewire-pulse libnotify xdg-utils
 ```
 
 Install `gpu-screen-recorder` from a repository enabled on your system or from the AUR. Then clone this repository and run:
@@ -16,7 +16,7 @@ Install `gpu-screen-recorder` from a repository enabled on your system or from t
 ./install.sh
 ```
 
-The installer builds `clip-save`, installs and starts two user systemd services, and creates `~/Videos/sigma`. On GNOME it configures the `Alt+0` shortcut. On KDE Plasma and other desktops it installs a **Save replay clip** application launcher; assign a shortcut to that launcher in the desktop's keyboard-shortcut settings.
+The installer builds `clip-save`, installs and starts two user systemd services, and creates `~/Videos/sigma`. On GNOME it configures the `Alt+0` shortcut. On Hyprland it adds an `Alt+0` binding to `~/.config/hypr/hyprland.conf` and reloads Hyprland. On other desktops it installs a **Save replay clip** application launcher; assign a shortcut to that launcher in the desktop's keyboard-shortcut settings.
 
 Log out and back in if the desktop does not discover the new launcher immediately. The screen capture portal may ask you to choose a screen the first time the recorder starts.
 
@@ -27,6 +27,6 @@ Log out and back in if the desktop does not discover the new launcher immediatel
 - PipeWire with the PulseAudio compatibility service
 - `pw-record` and `pactl`
 - `ffmpeg` (including `ffprobe`)
-- GNOME Shell Windows D-Bus extension for focused-app filenames; other desktops use `desktop`
+- GNOME Shell Windows D-Bus extension or Hyprland's `hyprctl` for focused-app filenames; other desktops use `desktop`
 
 Clips are saved in `~/Videos/sigma`; temporary replay data is stored in `~/Videos/sigma/.replay`.
