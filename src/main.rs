@@ -61,10 +61,7 @@ fn run() -> Result<(PathBuf, Option<String>), String> {
 
     let raw_clip = wait_for_saved_clip(&replay_dir, requested_at)?;
     let name = format!("{app}_{}", Local::now().format("%Y-%m-%d_%H-%M-%S"));
-    let clip_dir = unique_dir(&output_root, &name);
-    fs::create_dir_all(&clip_dir).map_err(|error| format!("cannot create {}: {error}", clip_dir.display()))?;
-    let clip_name = clip_dir.file_name().map(|value| value.to_string_lossy().into_owned()).unwrap_or(name);
-    let clip = clip_dir.join(format!("{clip_name}.mp4"));
+    let clip = unique_clip_path(&output_root, &name);
 
     let warning = match snapshot {
         Ok(snapshot) => mux_with_audio(&raw_clip, &snapshot, &clip).err(),
@@ -122,13 +119,13 @@ fn output_root() -> Result<PathBuf, String> {
     Ok(PathBuf::from(home).join("Videos").join("sigma"))
 }
 
-fn unique_dir(root: &Path, name: &str) -> PathBuf {
-    let base = root.join(name);
+fn unique_clip_path(root: &Path, name: &str) -> PathBuf {
+    let base = root.join(format!("{name}.mp4"));
     if !base.exists() {
         return base;
     }
     (2..)
-        .map(|index| root.join(format!("{name}_{index}")))
+        .map(|index| root.join(format!("{name}_{index}.mp4")))
         .find(|candidate| !candidate.exists())
         .unwrap_or(base)
 }
