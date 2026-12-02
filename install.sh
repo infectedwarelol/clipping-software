@@ -13,6 +13,10 @@ install -Dm755 "$repo_dir/target/release/clip-save" "$binary_target"
 install -Dm644 "$repo_dir/systemd/clipper.service" "$service_dir/clipper.service"
 install -Dm644 "$repo_dir/systemd/clipper-audio.service" "$service_dir/clipper-audio.service"
 mkdir -p "$HOME/Videos/sigma/.replay"
+gio set "$HOME/Videos/sigma" metadata::nautilus-icon-view-sort-by date_modified
+gio set "$HOME/Videos/sigma" metadata::nautilus-icon-view-sort-reversed true
+gio set "$HOME/Videos/sigma" metadata::nautilus-list-view-sort-column date_modified
+gio set "$HOME/Videos/sigma" metadata::nautilus-list-view-sort-reversed true
 
 systemctl --user daemon-reload
 systemctl --user enable --now clipper.service clipper-audio.service
