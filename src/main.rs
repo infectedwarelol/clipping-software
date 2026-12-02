@@ -276,7 +276,7 @@ fn notify_clip(summary: &str, body: &str, icon: &str, clip: &Path) {
     };
     handle.wait_for_action(|action| {
         if action == "default" {
-            let _ = Command::new("dolphin")
+            let _ = Command::new("nautilus")
                 .arg("--select")
                 .arg(clip)
                 .stdin(Stdio::null())
