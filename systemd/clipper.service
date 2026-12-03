@@ -6,7 +6,7 @@ PartOf=graphical-session.target
 [Service]
 Type=simple
 ExecStartPre=/usr/bin/mkdir -p %h/Videos/sigma/.replay
-ExecStart=/usr/bin/gpu-screen-recorder -w portal -restore-portal-session yes -c mp4 -k h264 -f 60 -fm cfr -bm vbr -q high -r 20 -replay-storage ram -tune performance -fallback-cpu-encoding no -o %h/Videos/sigma/.replay
+ExecStart=/usr/bin/gpu-screen-recorder -w screen -c mp4 -k h264 -f 60 -fm cfr -bm vbr -q high -r 20 -replay-storage ram -tune performance -fallback-cpu-encoding no -o %h/Videos/sigma/.replay
 Nice=10
 IOSchedulingClass=idle
 Restart=always
