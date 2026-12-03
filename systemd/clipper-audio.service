@@ -5,7 +5,7 @@ PartOf=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/clip-save --audio-daemon
+ExecStart=clip-save --audio-daemon
 Nice=10
 IOSchedulingClass=idle
 Restart=always
