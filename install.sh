@@ -25,7 +25,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now clipper.service clipper-audio.service
 systemctl --user restart clipper.service clipper-audio.service
 
-if command -v gio >/dev/null 2>&1 && command -v gsettings >/dev/null 2>&1 \
+if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v gio >/dev/null 2>&1 && command -v gsettings >/dev/null 2>&1 \
     && gsettings list-schemas | grep -qx "$media_keys_schema"; then
     gio set "$HOME/Videos/sigma" metadata::nautilus-icon-view-sort-by date_modified
     gio set "$HOME/Videos/sigma" metadata::nautilus-icon-view-sort-reversed true

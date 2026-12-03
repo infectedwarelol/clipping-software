@@ -18,11 +18,11 @@ Install `gpu-screen-recorder` from a repository enabled on your system or from t
 
 The installer builds `clip-save`, installs and starts two user systemd services, and creates `~/Videos/sigma`. On GNOME it configures the `Alt+0` shortcut. On Hyprland it adds an `Alt+0` binding to `~/.config/hypr/hyprland.conf` and reloads Hyprland. On other desktops it installs a **Save replay clip** application launcher; assign a shortcut to that launcher in the desktop's keyboard-shortcut settings.
 
-Log out and back in if the desktop does not discover the new launcher immediately. The screen capture portal may ask you to choose a screen the first time the recorder starts.
+Log out and back in if the desktop does not discover the new launcher immediately.
 
 ## Requirements
 
-- A graphical Wayland session with a working screen capture portal
+- A graphical Wayland session; the recorder captures the monitor directly through `gsr-kms-server`, which needs `cap_sys_admin` (set by the `gpu-screen-recorder` package)
 - `gpu-screen-recorder`
 - PipeWire with the PulseAudio compatibility service
 - `pw-record` and `pactl`

@@ -32,7 +32,7 @@ fn main() -> ExitCode {
     let progress = show_saving_notification();
     match run() {
         Ok((clip, None)) => {
-            notify_clip(progress, "✓ Clip saved", &clip.display().to_string(), "emblem-ok-symbolic", &clip);
+            notify_clip(progress, "Clip saved", &clip.display().to_string(), "emblem-ok-symbolic", &clip);
             ExitCode::SUCCESS
         }
         Ok((clip, Some(warning))) => {
@@ -221,7 +221,8 @@ fn focused_app() -> String {
 }
 
 fn focused_window() -> Option<Value> {
-    if let Ok(output) = Command::new("hyprctl")
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+        && let Ok(output) = Command::new("hyprctl")
         .args(["activewindow", "-j"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -317,13 +318,22 @@ fn notify_clip(progress: Option<NotificationHandle>, summary: &str, body: &str, 
     };
     handle.wait_for_action(|action| {
         if action == "default" {
-            let directory = clip.parent().unwrap_or(clip);
-            let _ = Command::new("xdg-open")
-                .arg(directory)
+            let selected_in_nautilus = Command::new("nautilus")
+                .arg("--select")
+                .arg(clip)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .spawn();
+                .spawn()
+                .is_ok();
+            if !selected_in_nautilus {
+                let _ = Command::new("xdg-open")
+                    .arg(clip.parent().unwrap_or(clip))
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+            }
         }
     });
 }
