@@ -25,7 +25,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now clipper.service clipper-audio.service
 systemctl --user restart clipper.service clipper-audio.service
 
-if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v gio >/dev/null 2>&1 && command -v gsettings >/dev/null 2>&1 \
+if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" && "${XDG_CURRENT_DESKTOP:-}" != *KDE* ]] && command -v gio >/dev/null 2>&1 && command -v gsettings >/dev/null 2>&1 \
     && gsettings list-schemas | grep -qx "$media_keys_schema"; then
     gio set "$HOME/Videos/sigma" metadata::nautilus-icon-view-sort-by date_modified
     gio set "$HOME/Videos/sigma" metadata::nautilus-icon-view-sort-reversed true
@@ -73,5 +73,17 @@ Icon=media-record
 Terminal=false
 Categories=AudioVideo;Video;
 EOF
-    printf 'Installed the Save replay clip launcher. Assign it a shortcut in your desktop environment settings.\n'
+    if [[ "${XDG_CURRENT_DESKTOP:-}" == *KDE* ]] && command -v kwriteconfig6 >/dev/null 2>&1; then
+        kwriteconfig6 --file kglobalshortcutsrc --group services --group clip-save.desktop --key _launch "Alt+0"
+        if command -v busctl >/dev/null 2>&1; then
+            alt_zero=$(( 0x08000000 + 0x30 ))
+            busctl --user call org.kde.kglobalaccel /kglobalaccel org.kde.KGlobalAccel doRegister \
+                as 4 clip-save.desktop _launch "Save replay clip" "Save replay clip" >/dev/null 2>&1 || true
+            busctl --user call org.kde.kglobalaccel /kglobalaccel org.kde.KGlobalAccel setForeignShortcut \
+                asai 4 clip-save.desktop _launch "Save replay clip" "Save replay clip" 1 "$alt_zero" >/dev/null 2>&1 || true
+        fi
+        printf 'Installed the Save replay clip launcher and bound it to Alt+0 in KDE Plasma.\n'
+    else
+        printf 'Installed the Save replay clip launcher. Assign it a shortcut in your desktop environment settings.\n'
+    fi
 fi

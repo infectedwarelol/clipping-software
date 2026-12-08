@@ -16,6 +16,7 @@ const FALLBACK_APP: &str = "desktop";
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const SAVE_TIMEOUT: Duration = Duration::from_secs(15);
 const STABLE_POLLS_REQUIRED: u32 = 3;
+const KWIN_QUERY_TIMEOUT: Duration = Duration::from_millis(800);
 
 const AUDIO_OFFSET_SECONDS: f64 = 0.0;
 
@@ -235,6 +236,10 @@ fn focused_window() -> Option<Value> {
         }
     }
 
+    if is_kde_session() {
+        return kwin_focused_window();
+    }
+
     let output = Command::new("gdbus")
         .args([
             "call",
@@ -257,6 +262,66 @@ fn focused_window() -> Option<Value> {
     let json = &text[text.find('[')?..=text.rfind(']')?];
     let windows: Vec<Value> = serde_json::from_str(json).ok()?;
     windows.into_iter().find(|window| window.get("focus").and_then(Value::as_bool) == Some(true))
+}
+
+fn is_kde_session() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP")
+        .map(|desktop| desktop.split(':').any(|name| name.eq_ignore_ascii_case("KDE")))
+        .unwrap_or(false)
+}
+
+fn gdbus_call(object_path: &str, method: &str, arguments: &[&str]) -> Option<String> {
+    let output = Command::new("gdbus")
+        .args(["call", "--session", "--dest", "org.kde.KWin", "--object-path", object_path, "--method", method])
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn kwin_focused_window() -> Option<Value> {
+    let requested_at = SystemTime::now();
+    let nanos = requested_at.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_nanos();
+    let marker = format!("clip-save-focus-{}-{nanos}", std::process::id());
+    let script_path = std::env::temp_dir().join(format!("{marker}.js"));
+    let script = format!(
+        "const window = workspace.activeWindow;\nprint(\"{marker} \" + JSON.stringify(window ? {{ pid: window.pid, class: window.resourceClass }} : {{}}));\n"
+    );
+    fs::write(&script_path, script).ok()?;
+    let script_path_text = script_path.to_str()?.to_owned();
+    let result = gdbus_call("/Scripting", "org.kde.kwin.Scripting.loadScript", &[&script_path_text, &marker])
+        .and_then(|reply| {
+            let script_id: String = reply.chars().filter(char::is_ascii_digit).collect();
+            gdbus_call(&format!("/Scripting/Script{script_id}"), "org.kde.kwin.Script.run", &[])?;
+            read_kwin_marker(&marker, requested_at)
+        });
+    let _ = gdbus_call("/Scripting", "org.kde.kwin.Scripting.unloadScript", &[&marker]);
+    let _ = fs::remove_file(&script_path);
+    result
+}
+
+fn read_kwin_marker(marker: &str, requested_at: SystemTime) -> Option<Value> {
+    let since = chrono::DateTime::<Local>::from(requested_at - Duration::from_secs(1))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let prefix = format!("{marker} ");
+    let deadline = Instant::now() + KWIN_QUERY_TIMEOUT;
+    while Instant::now() < deadline {
+        let output = Command::new("journalctl")
+            .args(["--user", "--output=cat", "--no-pager", "--since", &since, "_COMM=kwin_wayland"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        if let Some(json) = text.lines().find_map(|line| line.split_once(&prefix).map(|(_, json)| json)) {
+            return serde_json::from_str(json.trim()).ok();
+        }
+        sleep(POLL_INTERVAL);
+    }
+    None
 }
 
 fn sanitize(raw: &str) -> String {
@@ -318,15 +383,17 @@ fn notify_clip(progress: Option<NotificationHandle>, summary: &str, body: &str, 
     };
     handle.wait_for_action(|action| {
         if action == "default" {
-            let selected_in_nautilus = Command::new("nautilus")
-                .arg("--select")
-                .arg(clip)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .is_ok();
-            if !selected_in_nautilus {
+            let selected_in_file_manager = ["nautilus", "dolphin"].iter().any(|file_manager| {
+                Command::new(file_manager)
+                    .arg("--select")
+                    .arg(clip)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .is_ok()
+            });
+            if !selected_in_file_manager {
                 let _ = Command::new("xdg-open")
                     .arg(clip.parent().unwrap_or(clip))
                     .stdin(Stdio::null())
